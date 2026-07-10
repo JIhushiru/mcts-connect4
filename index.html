@@ -1,0 +1,318 @@
+<!--
+  Connect Four — a single self-contained HTML file (no libraries, no build).
+  Board scaffold: click a column to drop a disc. Win detection and an MCTS
+  AI opponent are planned.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Four</title>
+<style>
+  :root {
+    --page:        #0d0d0d;
+    --surface:     #1a1a19;
+    --surface-2:   #242423;
+    --ink:         #ffffff;
+    --ink-2:       #c3c2b7;
+    --ink-muted:   #898781;
+    --hairline:    #2c2c2a;
+    --baseline:    #383835;
+    --ring:        rgba(255,255,255,0.10);
+    --accent:      #3987e5;   /* the one data hue: win-estimate bars, meter  */
+    --accent-deep: #256abf;
+    --accent-wash: rgba(57,135,229,0.16);
+    --chip-red:    #e66767;   /* panel identity swatches (validated on dark) */
+    --chip-yellow: #c98500;
+    --frame-1:     #2d5cb4;
+    --frame-2:     #1a3c7e;
+    --disc-red:    #e0413f;
+    --disc-yellow: #f6c332;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+  header { text-align: center; padding: 22px 16px 6px; }
+  header h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
+  header .sub { margin: 6px 0 0; color: var(--ink-muted); font-size: 14px; }
+
+  .app {
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start;
+    gap: 22px; padding: 14px 14px 48px; max-width: 1060px; margin: 0 auto;
+  }
+  .board-area { flex: 1 1 430px; max-width: 620px; min-width: 300px; }
+
+  /* ---- the board ---- */
+  .board-wrap {
+    position: relative; width: 100%; aspect-ratio: 7 / 6;
+    border-radius: 16px; overflow: hidden;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.5);
+    user-select: none; -webkit-user-select: none;
+  }
+  .discs, .zones, .frame { position: absolute; inset: 0; }
+  .frame { width: 100%; height: 100%; pointer-events: none; }
+  .disc {
+    position: absolute; width: 14.2857%; height: 16.6667%;
+    pointer-events: none; will-change: transform;
+  }
+  .disc-face {
+    position: absolute; inset: 8%; border-radius: 50%;
+  }
+  .disc.p1 .disc-face {
+    background: radial-gradient(circle at 35% 30%, #f0716e, var(--disc-red) 55%, #a92a2a);
+    box-shadow: inset 0 0 0 3px rgba(0,0,0,0.18), inset 0 -4px 8px rgba(0,0,0,0.25);
+  }
+  .disc.p2 .disc-face {
+    background: radial-gradient(circle at 35% 30%, #ffe08a, var(--disc-yellow) 55%, #c08f14);
+    box-shadow: inset 0 0 0 3px rgba(0,0,0,0.14), inset 0 -4px 8px rgba(0,0,0,0.22);
+  }
+  .disc.drop { animation: drop var(--dur, 0.55s) both; }
+  @keyframes drop {
+    0%   { transform: translateY(var(--fall, -600%)); animation-timing-function: cubic-bezier(0.5, 0, 0.85, 0.4); }
+    68%  { transform: translateY(0);                  animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1); }
+    84%  { transform: translateY(-11%);               animation-timing-function: cubic-bezier(0.55, 0, 0.8, 0.45); }
+    100% { transform: translateY(0); }
+  }
+  .disc.ghost { opacity: 0.35; }
+  .zones { display: grid; grid-template-columns: repeat(7, 1fr); }
+  .zone { touch-action: manipulation; }
+  .zone.playable { cursor: pointer; }
+  .zone.playable:hover { background: rgba(255,255,255,0.055); }
+
+  /* ---- status line under the board ---- */
+  .status {
+    margin-top: 12px; text-align: center; font-size: 14.5px; color: var(--ink-2);
+    min-height: 22px;
+  }
+  .dot {
+    display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+    margin: 0 4px -1px 2px; box-shadow: inset 0 -2px 3px rgba(0,0,0,0.3);
+  }
+  .dot.p1 { background: var(--chip-red); }
+  .dot.p2 { background: var(--chip-yellow); }
+
+
+  /* ---- controls ---- */
+  .btn-row { display: flex; gap: 8px; margin-top: 12px; justify-content: center; }
+  .btn {
+    flex: 1; background: var(--surface-2); color: var(--ink);
+    border: 1px solid var(--ring); border-radius: 9px; padding: 9px 10px;
+    font: inherit; font-size: 13.5px; cursor: pointer;
+  }
+  .btn:hover { background: #2c2c2a; }
+  .btn.primary { background: var(--accent-deep); border-color: transparent; }
+  .btn.primary:hover { background: #2a78d6; }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+
+
+</style>
+</head>
+<body>
+<header>
+  <h1>Connect Four</h1>
+  <p class="sub">Click a column to drop a disc</p>
+</header>
+
+<main class="app">
+  <section class="board-area">
+    <div class="board-wrap" id="boardWrap">
+      <div class="discs" id="discs"></div>
+      <svg class="frame" viewBox="0 0 700 600" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="frameGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#2d5cb4"/>
+            <stop offset="1" stop-color="#1a3c7e"/>
+          </linearGradient>
+          <mask id="holesMask">
+            <rect width="700" height="600" fill="#fff"/>
+            <g id="holes"></g>
+          </mask>
+        </defs>
+        <rect width="700" height="600" fill="url(#frameGrad)" mask="url(#holesMask)"/>
+        <g id="rims" fill="none" stroke="rgba(5,15,38,0.42)" stroke-width="3"></g>
+      </svg>
+      <div class="zones" id="zones"></div>
+    </div>
+    <div class="status" id="statusLine" aria-live="polite"></div>
+    <div class="btn-row">
+      <button class="btn primary" id="btnNew">New game</button>
+    </div>
+  </section>
+</main>
+
+<script>
+'use strict';
+/* ================================================================
+   Game logic (pure — no DOM below this line until the UI section)
+   Board: 7 columns x 6 rows. cells[col*ROWS + row], row 0 = bottom.
+   0 = empty, 1 = red (moves first), 2 = yellow.
+   ================================================================ */
+const COLS = 7, ROWS = 6, CELLS = COLS * ROWS;
+
+function newGame() {
+  return {
+    cells: new Int8Array(CELLS),
+    heights: new Int8Array(COLS),
+    player: 1,        // player to move
+    over: false,
+    winner: 0,        // 0 = draw / none yet
+    count: 0,
+    moves: [],        // move history (UI state only; search clones omit it)
+  };
+}
+
+function playMove(g, col) {
+  const row = g.heights[col]++;
+  g.cells[col * ROWS + row] = g.player;
+  g.count++;
+  if (g.moves) g.moves.push(col);
+  g.player = 3 - g.player;
+}
+
+/* ================================================================
+   UI — everything below touches the DOM.
+   ================================================================ */
+const $ = id => document.getElementById(id);
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const els = {
+  discs: $('discs'), zones: $('zones'),
+  statusLine: $('statusLine'),
+  btnNew: $('btnNew'),
+};
+
+let game = newGame();
+
+
+/* ---- board construction ---- */
+function buildBoard() {
+  const holes = $('holes'), rims = $('rims');
+  for (let vr = 0; vr < ROWS; vr++) {       // vr = visual row from the top
+    for (let c = 0; c < COLS; c++) {
+      const cx = c * 100 + 50, cy = vr * 100 + 50;
+      const hole = document.createElementNS(SVG_NS, 'circle');
+      hole.setAttribute('cx', cx); hole.setAttribute('cy', cy);
+      hole.setAttribute('r', 40); hole.setAttribute('fill', '#000');
+      holes.appendChild(hole);
+      const rim = document.createElementNS(SVG_NS, 'circle');
+      rim.setAttribute('cx', cx); rim.setAttribute('cy', cy);
+      rim.setAttribute('r', 38.5);
+      rims.appendChild(rim);
+    }
+  }
+  for (let c = 0; c < COLS; c++) {
+    const z = document.createElement('div');
+    z.className = 'zone';
+    z.dataset.col = c;
+    z.addEventListener('click', () => onColumnClick(c));
+    z.addEventListener('mouseenter', () => showGhost(c));
+    z.addEventListener('mouseleave', hideGhost);
+    els.zones.appendChild(z);
+  }
+}
+
+function discPosition(el, col, row) {
+  el.style.left = (col * 100 / COLS) + '%';
+  el.style.bottom = (row * 100 / ROWS) + '%';
+}
+
+function addDisc(col, row, player, animate) {
+  const el = document.createElement('div');
+  el.className = 'disc p' + player;
+  el.dataset.cell = col + ',' + row;
+  discPosition(el, col, row);
+  el.innerHTML = '<div class="disc-face"></div>';
+  if (animate) {
+    const cellsAbove = ROWS - row;           // distance to fall, in own heights
+    el.style.setProperty('--fall', (-100 * (cellsAbove + 0.15)).toFixed(1) + '%');
+    el.style.setProperty('--dur', (0.16 + 0.075 * cellsAbove).toFixed(2) + 's');
+    el.classList.add('drop');
+  }
+  els.discs.appendChild(el);
+}
+
+let ghostEl = null;
+function showGhost(col) {
+  hideGhost();
+  if (game.over || game.heights[col] >= ROWS) return;
+  if (!window.matchMedia('(hover: hover)').matches) return;
+  ghostEl = document.createElement('div');
+  ghostEl.className = 'disc ghost p' + game.player;
+  discPosition(ghostEl, col, game.heights[col]);
+  ghostEl.innerHTML = '<div class="disc-face"></div>';
+  els.discs.appendChild(ghostEl);
+}
+function hideGhost() {
+  if (ghostEl) { ghostEl.remove(); ghostEl = null; }
+}
+
+function renderAll() {
+  els.discs.innerHTML = '';
+  ghostEl = null;
+  for (let c = 0; c < COLS; c++) {
+    for (let r = 0; r < game.heights[c]; r++) {
+      addDisc(c, r, game.cells[c * ROWS + r], false);
+    }
+  }
+  updateZones();
+}
+
+function updateZones() {
+  const clickable = !game.over;
+  els.zones.querySelectorAll('.zone').forEach(z => {
+    const col = +z.dataset.col;
+    z.classList.toggle('playable', clickable && game.heights[col] < ROWS);
+  });
+}
+
+/* ---- status line ---- */
+function setStatus(html) { els.statusLine.innerHTML = html; }
+
+function statusIdle() {
+  if (game.over) return;
+  setStatus('<span class="dot p' + game.player + '"></span>' +
+    (game.player === 1 ? 'Red' : 'Yellow') + ' to move');
+}
+
+/* ---- applying moves ---- */
+function applyMove(col) {
+  const row = game.heights[col];
+  const mover = game.player;
+  playMove(game, col);
+  hideGhost();
+  addDisc(col, row, mover, true);
+  updateZones();
+}
+
+function onColumnClick(col) {
+  if (game.heights[col] >= ROWS) return;
+  applyMove(col);
+  statusIdle();
+}
+
+/* ---- new game ---- */
+function newGameFlow() {
+  game = newGame();
+  renderAll();
+  statusIdle();
+}
+
+/* ---- controls wiring ---- */
+
+els.btnNew.addEventListener('click', newGameFlow);
+
+
+/* ---- boot ---- */
+buildBoard();
+renderAll();
+statusIdle();
+</script>
+</body>
+</html>

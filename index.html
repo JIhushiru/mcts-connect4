@@ -1,14 +1,28 @@
 <!--
-  Connect Four — a single self-contained HTML file (no libraries, no build).
-  Click a column to drop a disc; win/draw detection and undo included.
-  Next up: an MCTS (Monte Carlo Tree Search) AI opponent.
+  Connect Four vs MCTS
+  ====================
+  The AI opponent is a from-scratch implementation of MCTS — Monte Carlo Tree
+  Search — with an explicit game tree and the four classic phases per iteration:
+
+    1. Selection       — walk the tree from the root, at each node picking the
+                         child that maximizes UCB1:
+                         wins/visits + c * sqrt(ln(parentVisits) / visits)
+    2. Expansion       — add one new child node for an untried move
+    3. Simulation      — play uniformly random moves from the new node until
+                         the game reaches a terminal state (win/loss/draw)
+    4. Backpropagation — walk back up to the root, updating visit counts and
+                         win totals; rewards are credited from the perspective
+                         of the player who moved into each node, which is how
+                         the two-player minimax nature is handled
+
+  Single self-contained file: no libraries, no build step. Just open it.
 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect Four</title>
+<title>Connect Four vs MCTS</title>
 <style>
   :root {
     --page:        #0d0d0d;
@@ -137,8 +151,8 @@
 </head>
 <body>
 <header>
-  <h1>Connect Four</h1>
-  <p class="sub">Click a column to drop a disc</p>
+  <h1>Connect Four <span style="color:var(--ink-muted)">vs</span> MCTS</h1>
+  <p class="sub">A Monte Carlo Tree Search AI you can watch think</p>
 </header>
 
 <main class="app">
@@ -201,6 +215,18 @@ function newGame() {
   };
 }
 
+function cloneState(g) {
+  return {
+    cells: g.cells.slice(),
+    heights: g.heights.slice(),
+    player: g.player,
+    over: g.over,
+    winner: g.winner,
+    count: g.count,
+    moves: null,
+  };
+}
+
 function legalMoves(g) {
   const out = [];
   for (let c = 0; c < COLS; c++) if (g.heights[c] < ROWS) out.push(c);
@@ -258,6 +284,141 @@ function playMove(g, col) {
 }
 
 /* ================================================================
+   MCTS — Monte Carlo Tree Search, the four phases spelled out.
+   Every tree node records the player who JUST MOVED into it, and its
+   win total is counted from that player's perspective. UCB1 selection
+   therefore always maximizes from the point of view of the player
+   about to move at the parent — that is the minimax flip.
+   ================================================================ */
+
+// Phase 3 helper: uniformly random playout to a terminal state.
+// Mutates the scratch state it is given. Returns 1, 2, or 0 (draw).
+function rollout(state) {
+  const cells = state.cells, heights = state.heights;
+  let player = state.player, count = state.count;
+  const open = [];
+  for (let c = 0; c < COLS; c++) if (heights[c] < ROWS) open.push(c);
+  for (;;) {
+    const i = (Math.random() * open.length) | 0;
+    const col = open[i];
+    const row = heights[col]++;
+    cells[col * ROWS + row] = player;
+    count++;
+    if (isWinAt(cells, col, row, player)) return player;
+    if (count === CELLS) return 0;
+    if (heights[col] === ROWS) { open[i] = open[open.length - 1]; open.pop(); }
+    player = 3 - player;
+  }
+}
+
+function makeNode(parent, move, playerJustMoved, untried) {
+  return { parent, move, player: playerJustMoved,
+           children: [], untried, visits: 0, wins: 0 };
+}
+
+// One search instance per AI move. The caller drives it with step(n)
+// so the UI layer owns chunking, budgets and cancellation.
+function createSearch(rootState, exploration) {
+  const c = exploration;
+  const root = makeNode(null, -1, 3 - rootState.player,
+                        rootState.over ? [] : legalMoves(rootState));
+  let nodes = 1, sims = 0;
+
+  // Phase 1 helper: UCB1 argmax over a node's children.
+  function ucbSelect(node) {
+    const logN = Math.log(node.visits);
+    let best = null, bestVal = -Infinity;
+    for (let i = 0; i < node.children.length; i++) {
+      const ch = node.children[i];
+      const v = ch.wins / ch.visits + c * Math.sqrt(logN / ch.visits);
+      if (v > bestVal) { bestVal = v; best = ch; }
+    }
+    return best;
+  }
+
+  function simulateOnce() {
+    const state = cloneState(rootState);
+    let node = root;
+
+    // 1. Selection — descend while fully expanded and non-terminal.
+    while (node.untried.length === 0 && node.children.length > 0) {
+      node = ucbSelect(node);
+      playMove(state, node.move);
+    }
+
+    // 2. Expansion — attach one child for a random untried move.
+    if (!state.over && node.untried.length > 0) {
+      const i = (Math.random() * node.untried.length) | 0;
+      const move = node.untried[i];
+      node.untried[i] = node.untried[node.untried.length - 1];
+      node.untried.pop();
+      playMove(state, move);
+      const child = makeNode(node, move, 3 - state.player,
+                             state.over ? [] : legalMoves(state));
+      node.children.push(child);
+      nodes++;
+      node = child;
+    }
+
+    // 3. Simulation — random rollout unless already terminal.
+    const winner = state.over ? state.winner : rollout(state);
+
+    // 4. Backpropagation — credit each node from the perspective of
+    //    the player who moved into it (draw counts half).
+    while (node) {
+      node.visits++;
+      node.wins += winner === 0 ? 0.5 : (winner === node.player ? 1 : 0);
+      node = node.parent;
+    }
+    sims++;
+  }
+
+  function bestChild() {
+    let best = null;
+    for (const ch of root.children) {
+      if (!best || ch.visits > best.visits ||
+          (ch.visits === best.visits && ch.wins > best.wins)) best = ch;
+    }
+    return best;
+  }
+
+  return {
+    root,
+    get sims() { return sims; },
+    get nodes() { return nodes; },
+    step(n) { for (let i = 0; i < n; i++) simulateOnce(); },
+    // Visit-weighted value per column, from the root player's perspective.
+    columnStats() {
+      const stats = new Array(COLS).fill(null);
+      for (const ch of root.children) {
+        stats[ch.move] = { visits: ch.visits,
+                           value: ch.visits > 0 ? ch.wins / ch.visits : 0 };
+      }
+      return stats;
+    },
+    bestMove() {
+      const b = bestChild();
+      return b ? b.move : legalMoves(rootState)[0];
+    },
+    // Principal variation: repeatedly follow the most-visited child.
+    pv(maxLen = 8) {
+      const line = [];
+      let node = root;
+      while (line.length < maxLen && node.children.length > 0) {
+        let best = null;
+        for (const ch of node.children) {
+          if (!best || ch.visits > best.visits) best = ch;
+        }
+        if (!best || best.visits === 0) break;
+        line.push(best.move);
+        node = best;
+      }
+      return line;
+    },
+  };
+}
+
+/* ================================================================
    UI — everything below touches the DOM.
    ================================================================ */
 const $ = id => document.getElementById(id);
@@ -271,6 +432,11 @@ const els = {
 };
 
 let game = newGame();
+let thinking = null;        // { cancel:boolean } token while the AI searches
+
+const HUMAN = 1;            // the human always plays red for now
+const AI_SIMS = 2000;       // simulations per AI move
+const AI_EXPLORATION = 1.41;    // UCB1 exploration constant
 
 
 /* ---- board construction ---- */
@@ -323,7 +489,7 @@ function addDisc(col, row, player, animate) {
 let ghostEl = null;
 function showGhost(col) {
   hideGhost();
-  if (game.over || game.heights[col] >= ROWS) return;
+  if (!canHumanMove() || game.heights[col] >= ROWS) return;
   if (!window.matchMedia('(hover: hover)').matches) return;
   ghostEl = document.createElement('div');
   ghostEl.className = 'disc ghost p' + game.player;
@@ -360,7 +526,7 @@ function markWinLine() {
 }
 
 function updateZones() {
-  const clickable = !game.over;
+  const clickable = canHumanMove();
   els.zones.querySelectorAll('.zone').forEach(z => {
     const col = +z.dataset.col;
     z.classList.toggle('playable', clickable && game.heights[col] < ROWS);
@@ -372,8 +538,37 @@ function setStatus(html) { els.statusLine.innerHTML = html; }
 
 function statusIdle() {
   if (game.over) return;
-  setStatus('<span class="dot p' + game.player + '"></span>' +
-    (game.player === 1 ? 'Red' : 'Yellow') + ' to move');
+  if (game.player === HUMAN) {
+    setStatus('<span class="dot p' + HUMAN + '"></span>Your turn — click a column');
+  }
+}
+
+/* ---- AI turn ---- */
+function startAiTurn() {
+  if (game.over || thinking) return;
+  const search = createSearch(cloneState(game), AI_EXPLORATION);
+  const token = { cancel: false, search };
+  thinking = token;
+  setStatus('<span class="dot p2"></span>AI is thinking… <span style="color:var(--ink-muted)">(' +
+    AI_SIMS + ' simulations)</span>');
+  updateZones();
+  (function run() {
+    if (token.cancel) return;
+    search.step(Math.min(200, AI_SIMS - search.sims));
+    if (search.sims < AI_SIMS) { setTimeout(run, 0); return; }
+    thinking = null;
+    const col = search.bestMove();
+    applyMove(col, () => {
+      if (game.over) { onGameOver(); return; }
+      updateZones();
+    });
+    setStatus('<span class="dot p2"></span>AI plays column ' + (col + 1) +
+      (!game.over ? ' <span style="color:var(--ink-muted)">— your move</span>' : ''));
+  })();
+}
+
+function cancelThinking() {
+  if (thinking) { thinking.cancel = true; thinking = null; }
 }
 
 /* ---- applying moves ---- */
@@ -391,10 +586,16 @@ function applyMove(col, after) {
   }, durMs);
 }
 
+function canHumanMove() {
+  return !game.over && !thinking && game.player === HUMAN;
+}
+
 function onColumnClick(col) {
-  if (game.over || game.heights[col] >= ROWS) return;
+  if (!canHumanMove() || game.heights[col] >= ROWS) return;
   applyMove(col, () => { if (game.over) onGameOver(); });
-  statusIdle();
+  // Start thinking while the disc is still falling.
+  if (!game.over) startAiTurn();
+  else updateZones();
 }
 
 /* ---- game over ---- */
@@ -405,10 +606,14 @@ function onGameOver() {
     title = 'Draw';
     sub = 'Every column is full — nobody connected four.';
     setStatus('Draw — the board is full.');
+  } else if (game.winner === HUMAN) {
+    title = 'You win! 🎉';
+    sub = 'You out-searched ' + AI_SIMS + ' simulations per move.';
+    setStatus('You win!');
   } else {
-    title = (game.winner === 1 ? 'Red' : 'Yellow') + ' wins!';
-    sub = 'Four in a row.';
-    setStatus(title);
+    title = 'AI wins';
+    sub = 'Monte Carlo Tree Search strikes again. Undo to explore where it went wrong.';
+    setStatus('AI wins.');
   }
   els.bannerTitle.textContent = title;
   els.bannerSub.textContent = sub;
@@ -417,6 +622,7 @@ function onGameOver() {
 
 /* ---- new game / undo / replay ---- */
 function newGameFlow() {
+  cancelThinking();
   game = newGame();
   els.banner.classList.remove('show');
   renderAll();
@@ -431,9 +637,15 @@ function replayTo(moves) {
 }
 
 function undo() {
-  if (game.moves.length === 0) return;
+  if (game.moves.length === 0 && !thinking) return;
+  cancelThinking();
   const moves = game.moves.slice();
-  moves.pop();
+  // Remove one ply, then keep removing until it is the human's turn.
+  // (Player to move after k plies is 1 when k is even, 2 when odd.)
+  if (moves.length > 0) moves.pop();
+  while (moves.length > 0 && (moves.length % 2 === 0 ? 1 : 2) !== HUMAN) {
+    moves.pop();
+  }
   replayTo(moves);
   statusIdle();
 }

@@ -1,7 +1,7 @@
 <!--
   Connect Four — a single self-contained HTML file (no libraries, no build).
-  Board scaffold: click a column to drop a disc. Win detection and an MCTS
-  AI opponent are planned.
+  Click a column to drop a disc; win/draw detection and undo included.
+  Next up: an MCTS (Monte Carlo Tree Search) AI opponent.
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -81,6 +81,13 @@
     100% { transform: translateY(0); }
   }
   .disc.ghost { opacity: 0.35; }
+  .disc.win .disc-face {
+    animation: winpulse 1.1s ease-in-out infinite;
+  }
+  @keyframes winpulse {
+    0%, 100% { box-shadow: 0 0 0 3px rgba(255,255,255,0.95), 0 0 14px 4px rgba(255,255,255,0.35); }
+    50%      { box-shadow: 0 0 0 3px rgba(255,255,255,0.55), 0 0 4px 1px rgba(255,255,255,0.15); }
+  }
   .zones { display: grid; grid-template-columns: repeat(7, 1fr); }
   .zone { touch-action: manipulation; }
   .zone.playable { cursor: pointer; }
@@ -111,6 +118,20 @@
   .btn.primary:hover { background: #2a78d6; }
   .btn:disabled { opacity: 0.4; cursor: default; }
 
+  /* ---- banner ---- */
+  .banner {
+    position: absolute; inset: 0; display: none; place-items: center;
+    background: rgba(8,8,8,0.55); backdrop-filter: blur(2px); z-index: 5;
+  }
+  .banner.show { display: grid; }
+  .banner-card {
+    background: var(--surface); border: 1px solid var(--ring); border-radius: 16px;
+    padding: 22px 28px; text-align: center; max-width: 84%;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.6);
+  }
+  .banner-title { font-size: 24px; font-weight: 700; }
+  .banner-sub { font-size: 13px; color: var(--ink-2); margin-top: 6px; }
+  .banner-card .btn-row { margin-top: 16px; }
 
 </style>
 </head>
@@ -139,10 +160,21 @@
         <g id="rims" fill="none" stroke="rgba(5,15,38,0.42)" stroke-width="3"></g>
       </svg>
       <div class="zones" id="zones"></div>
+      <div class="banner" id="banner">
+        <div class="banner-card">
+          <div class="banner-title" id="bannerTitle"></div>
+          <div class="banner-sub" id="bannerSub"></div>
+          <div class="btn-row">
+            <button class="btn" id="bannerDismiss">View board</button>
+            <button class="btn primary" id="bannerAgain">Play again</button>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="status" id="statusLine" aria-live="polite"></div>
     <div class="btn-row">
       <button class="btn primary" id="btnNew">New game</button>
+      <button class="btn" id="btnUndo">Undo</button>
     </div>
   </section>
 </main>
@@ -155,6 +187,7 @@
    0 = empty, 1 = red (moves first), 2 = yellow.
    ================================================================ */
 const COLS = 7, ROWS = 6, CELLS = COLS * ROWS;
+const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
 
 function newGame() {
   return {
@@ -168,11 +201,59 @@ function newGame() {
   };
 }
 
+function legalMoves(g) {
+  const out = [];
+  for (let c = 0; c < COLS; c++) if (g.heights[c] < ROWS) out.push(c);
+  return out;
+}
+
+// Allocation-free terminal check around the last-placed disc.
+function isWinAt(cells, col, row, p) {
+  for (let d = 0; d < 4; d++) {
+    const dc = DIRS[d][0], dr = DIRS[d][1];
+    let n = 1;
+    for (let c = col + dc, r = row + dr;
+         c >= 0 && c < COLS && r >= 0 && r < ROWS && cells[c * ROWS + r] === p;
+         c += dc, r += dr) n++;
+    for (let c = col - dc, r = row - dr;
+         c >= 0 && c < COLS && r >= 0 && r < ROWS && cells[c * ROWS + r] === p;
+         c -= dc, r -= dr) n++;
+    if (n >= 4) return true;
+  }
+  return false;
+}
+
+// Same walk, but returns the winning cells for highlighting (UI only).
+function winLineAt(cells, col, row, p) {
+  for (let d = 0; d < 4; d++) {
+    const dc = DIRS[d][0], dr = DIRS[d][1];
+    let n = 1, c2 = col - dc, r2 = row - dr;
+    for (let c = col + dc, r = row + dr;
+         c >= 0 && c < COLS && r >= 0 && r < ROWS && cells[c * ROWS + r] === p;
+         c += dc, r += dr) n++;
+    while (c2 >= 0 && c2 < COLS && r2 >= 0 && r2 < ROWS && cells[c2 * ROWS + r2] === p) {
+      n++; c2 -= dc; r2 -= dr;
+    }
+    if (n >= 4) {
+      const line = [];
+      let c = c2 + dc, r = r2 + dr;
+      for (let i = 0; i < n; i++) { line.push([c, r]); c += dc; r += dr; }
+      return line;
+    }
+  }
+  return null;
+}
+
 function playMove(g, col) {
   const row = g.heights[col]++;
   g.cells[col * ROWS + row] = g.player;
   g.count++;
   if (g.moves) g.moves.push(col);
+  if (isWinAt(g.cells, col, row, g.player)) {
+    g.over = true; g.winner = g.player;
+  } else if (g.count === CELLS) {
+    g.over = true; g.winner = 0;
+  }
   g.player = 3 - g.player;
 }
 
@@ -183,9 +264,10 @@ const $ = id => document.getElementById(id);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const els = {
-  discs: $('discs'), zones: $('zones'),
+  discs: $('discs'), zones: $('zones'), banner: $('banner'),
+  bannerTitle: $('bannerTitle'), bannerSub: $('bannerSub'),
   statusLine: $('statusLine'),
-  btnNew: $('btnNew'),
+  btnNew: $('btnNew'), btnUndo: $('btnUndo'),
 };
 
 let game = newGame();
@@ -261,7 +343,20 @@ function renderAll() {
       addDisc(c, r, game.cells[c * ROWS + r], false);
     }
   }
+  markWinLine();
   updateZones();
+}
+
+function markWinLine() {
+  if (!game.over || game.winner === 0 || game.moves.length === 0) return;
+  const lastCol = game.moves[game.moves.length - 1];
+  const lastRow = game.heights[lastCol] - 1;
+  const line = winLineAt(game.cells, lastCol, lastRow, game.winner);
+  if (!line) return;
+  for (const [c, r] of line) {
+    const el = els.discs.querySelector('[data-cell="' + c + ',' + r + '"]');
+    if (el) el.classList.add('win');
+  }
 }
 
 function updateZones() {
@@ -282,31 +377,73 @@ function statusIdle() {
 }
 
 /* ---- applying moves ---- */
-function applyMove(col) {
+function applyMove(col, after) {
   const row = game.heights[col];
   const mover = game.player;
   playMove(game, col);
   hideGhost();
   addDisc(col, row, mover, true);
   updateZones();
+  const durMs = (0.16 + 0.075 * (ROWS - row)) * 1000 + 60;
+  setTimeout(() => {
+    markWinLine();
+    if (after) after();
+  }, durMs);
 }
 
 function onColumnClick(col) {
-  if (game.heights[col] >= ROWS) return;
-  applyMove(col);
+  if (game.over || game.heights[col] >= ROWS) return;
+  applyMove(col, () => { if (game.over) onGameOver(); });
   statusIdle();
 }
 
-/* ---- new game ---- */
+/* ---- game over ---- */
+function onGameOver() {
+  updateZones();
+  let title, sub;
+  if (game.winner === 0) {
+    title = 'Draw';
+    sub = 'Every column is full — nobody connected four.';
+    setStatus('Draw — the board is full.');
+  } else {
+    title = (game.winner === 1 ? 'Red' : 'Yellow') + ' wins!';
+    sub = 'Four in a row.';
+    setStatus(title);
+  }
+  els.bannerTitle.textContent = title;
+  els.bannerSub.textContent = sub;
+  els.banner.classList.add('show');
+}
+
+/* ---- new game / undo / replay ---- */
 function newGameFlow() {
   game = newGame();
+  els.banner.classList.remove('show');
   renderAll();
+  statusIdle();
+}
+
+function replayTo(moves) {
+  game = newGame();
+  for (const m of moves) playMove(game, m);
+  els.banner.classList.remove('show');
+  renderAll();
+}
+
+function undo() {
+  if (game.moves.length === 0) return;
+  const moves = game.moves.slice();
+  moves.pop();
+  replayTo(moves);
   statusIdle();
 }
 
 /* ---- controls wiring ---- */
 
 els.btnNew.addEventListener('click', newGameFlow);
+els.btnUndo.addEventListener('click', undo);
+$('bannerAgain').addEventListener('click', newGameFlow);
+$('bannerDismiss').addEventListener('click', () => els.banner.classList.remove('show'));
 
 
 /* ---- boot ---- */

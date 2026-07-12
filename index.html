@@ -15,9 +15,10 @@
                          of the player who moved into each node, which is how
                          the two-player minimax nature is handled
 
-  The search runs in small chunks on requestAnimationFrame so the UI never
-  freezes, with a live readout of simulations, tree size and the principal
-  variation while the AI thinks.
+  The search budget is a fixed number of simulations per move (reproducible).
+  Search runs in small chunks on requestAnimationFrame so the UI never
+  freezes, and the per-column win estimates, visit counts, tree size and
+  principal variation update live while the AI thinks.
 
   Single self-contained file: no libraries, no build step. Just open it.
 -->
@@ -69,6 +70,43 @@
   .panel { flex: 1 1 300px; max-width: 380px; min-width: 280px;
            display: flex; flex-direction: column; gap: 14px; }
 
+  /* ---- per-column win-estimate overlay (bars above the board) ---- */
+  .cs-caption {
+    text-align: center; font-size: 11px; color: var(--ink-muted);
+    margin-bottom: 4px; min-height: 14px;
+  }
+  .colstats {
+    display: grid; grid-template-columns: repeat(7, 1fr);
+    padding: 0 2.5%; margin-bottom: 8px;
+  }
+  .colstats.hidden { visibility: hidden; }
+  .cs-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .cs-val { font-size: 11px; color: var(--ink-2); min-height: 14px; }
+  .cs-meter {
+    position: relative; width: 16px; height: 46px;
+    background: var(--accent-wash);
+    border-radius: 3px 3px 0 0;
+  }
+  .cs-fill {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 0%;
+    background: var(--accent);
+    border-radius: 3px 3px 0 0;
+    transition: height 0.15s linear;
+  }
+  .cs-meter-row {
+    display: flex; justify-content: center; width: 100%;
+    border-bottom: 1px solid var(--baseline); /* shared baseline */
+  }
+  .cs-visits {
+    font-size: 10px; color: var(--ink-muted);
+    font-variant-numeric: tabular-nums; min-height: 13px;
+  }
+  .cs-cell.chosen .cs-val { color: var(--ink); font-weight: 600; }
+  .cs-cell.chosen .cs-meter {
+    box-shadow: 0 0 0 2px var(--page), 0 0 0 4px var(--accent);
+  }
+  .cs-cell.dead { opacity: 0.28; }
+
   /* ---- the board ---- */
   .board-wrap {
     position: relative; width: 100%; aspect-ratio: 7 / 6;
@@ -112,6 +150,11 @@
   .zone { touch-action: manipulation; }
   .zone.playable { cursor: pointer; }
   .zone.playable:hover { background: rgba(255,255,255,0.055); }
+  .zone.ai-chose { animation: chose 1.2s ease-out both; }
+  @keyframes chose {
+    0%  { background: rgba(57,135,229,0.30); }
+    100%{ background: rgba(57,135,229,0); }
+  }
 
   /* ---- status line under the board ---- */
   .status {
@@ -156,9 +199,23 @@
   }
   .chip .dot { margin: 0; width: 9px; height: 9px; }
   .pv-sep { color: var(--ink-muted); }
+  .hint { font-size: 11px; color: var(--ink-muted); margin-top: 10px; }
 
   /* ---- controls ---- */
-  .btn-row { display: flex; gap: 8px; margin-top: 12px; justify-content: center; }
+  .ctl-row { margin-bottom: 13px; }
+  .ctl-row:last-child { margin-bottom: 0; }
+  .ctl-label {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: 12.5px; color: var(--ink-2); margin-bottom: 5px;
+  }
+  .ctl-label .val { color: var(--ink); font-weight: 600; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); margin: 2px 0 0; }
+  .ticks { position: relative; height: 15px; font-size: 10px; color: var(--ink-muted); }
+  .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2);
+           cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+  .btn-row { display: flex; gap: 8px; margin-top: 2px; }
   .btn {
     flex: 1; background: var(--surface-2); color: var(--ink);
     border: 1px solid var(--ring); border-radius: 9px; padding: 9px 10px;
@@ -194,6 +251,8 @@
 
 <main class="app">
   <section class="board-area">
+    <div class="cs-caption" id="csCaption"></div>
+    <div class="colstats" id="colstats"></div>
     <div class="board-wrap" id="boardWrap">
       <div class="discs" id="discs"></div>
       <svg class="frame" viewBox="0 0 700 600" preserveAspectRatio="none" aria-hidden="true">
@@ -223,10 +282,6 @@
       </div>
     </div>
     <div class="status" id="statusLine" aria-live="polite"></div>
-    <div class="btn-row">
-      <button class="btn primary" id="btnNew">New game</button>
-      <button class="btn" id="btnUndo">Undo</button>
-    </div>
   </section>
 
   <aside class="panel">
@@ -243,8 +298,42 @@
         <div class="tile-label">Principal variation (best line found)</div>
         <div class="pv-chips" id="pvChips"><span style="color:var(--ink-muted)">—</span></div>
       </div>
+      <div class="hint">Bars above the board show the thinking player's estimated
+        win probability per column, with visit counts underneath.</div>
     </section>
 
+    <section class="card">
+      <div class="card-title">Controls</div>
+
+      <div class="ctl-row" id="rowStrength">
+        <div class="ctl-label"><span>AI strength</span>
+          <span class="val" id="strengthVal">2,000 sims</span></div>
+        <input type="range" id="strengthSlider" min="0" max="100" step="0.5" value="56.5"
+               aria-label="AI strength, simulations per move">
+        <div class="ticks">
+          <span style="left:13.1%">Casual 200</span>
+          <span style="left:73.8%">Strong 5,000</span>
+          <span style="left:100%; transform:translateX(-95%)">Brutal 20,000</span>
+        </div>
+      </div>
+
+      <div class="ctl-row">
+        <div class="ctl-label"><span>Exploration constant c (UCB1)</span>
+          <span class="val" id="cVal">1.41</span></div>
+        <input type="range" id="cSlider" min="0" max="3" step="0.01" value="1.41"
+               aria-label="UCB1 exploration constant">
+      </div>
+
+      <div class="ctl-row">
+        <label class="check"><input type="checkbox" id="overlayToggle" checked>
+          <span>Show win-probability overlay</span></label>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn primary" id="btnNew">New game</button>
+        <button class="btn" id="btnUndo">Undo</button>
+      </div>
+    </section>
   </aside>
 </main>
 
@@ -480,20 +569,23 @@ const $ = id => document.getElementById(id);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const els = {
+  colstats: $('colstats'), csCaption: $('csCaption'),
   discs: $('discs'), zones: $('zones'), banner: $('banner'),
   bannerTitle: $('bannerTitle'), bannerSub: $('bannerSub'),
   statusLine: $('statusLine'), meterFill: $('meterFill'),
   statSims: $('statSims'), statNodes: $('statNodes'),
   statSpeed: $('statSpeed'), statBest: $('statBest'), pvChips: $('pvChips'),
+  strengthSlider: $('strengthSlider'), strengthVal: $('strengthVal'),
+  cSlider: $('cSlider'), cVal: $('cVal'),
+  overlayToggle: $('overlayToggle'),
   btnNew: $('btnNew'), btnUndo: $('btnUndo'),
 };
 
 let game = newGame();
 let thinking = null;        // { cancel:boolean } token while the AI searches
+let lastAiCol = -1;         // chosen-column highlight in the overlay
 
 const HUMAN = 1;            // the human always plays red for now
-const AI_SIMS = 2000;       // simulations per AI move
-const AI_EXPLORATION = 1.41;    // UCB1 exploration constant
 
 /* ---- formatting ---- */
 function fmtInt(n) { return n.toLocaleString('en-US'); }
@@ -501,6 +593,12 @@ function fmtCompact(n) {
   if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + 'M';
   if (n >= 1e4) return (n / 1e3).toFixed(n < 1e5 ? 1 : 0) + 'K';
   return fmtInt(Math.round(n));
+}
+// Log-scale slider (0..100) -> simulations (100..20000), 2 significant digits.
+function sliderToSims(t) {
+  const raw = 100 * Math.pow(200, t / 100);
+  const mag = Math.pow(10, Math.max(0, Math.floor(Math.log10(raw)) - 1));
+  return Math.round(raw / mag) * mag;
 }
 
 /* ---- board construction ---- */
@@ -527,6 +625,14 @@ function buildBoard() {
     z.addEventListener('mouseenter', () => showGhost(c));
     z.addEventListener('mouseleave', hideGhost);
     els.zones.appendChild(z);
+  }
+  for (let c = 0; c < COLS; c++) {
+    const cell = document.createElement('div');
+    cell.className = 'cs-cell';
+    cell.innerHTML = '<div class="cs-val">–</div>' +
+      '<div class="cs-meter-row"><div class="cs-meter"><div class="cs-fill"></div></div></div>' +
+      '<div class="cs-visits"></div>';
+    els.colstats.appendChild(cell);
   }
 }
 
@@ -597,6 +703,42 @@ function updateZones() {
   });
 }
 
+/* ---- overlay (per-column win estimate + visits) ---- */
+function updateOverlay(stats, chosenCol, thinkerName) {
+  const on = els.overlayToggle.checked;
+  els.colstats.classList.toggle('hidden', !on);
+  els.csCaption.textContent =
+    on && stats ? ('Win estimate per column — ' + thinkerName) : '';
+  if (!on) return;
+  const cells = els.colstats.children;
+  for (let c = 0; c < COLS; c++) {
+    const cell = cells[c];
+    const s = stats ? stats[c] : null;
+    const full = game.heights[c] >= ROWS && !s;
+    cell.classList.toggle('dead', !s && stats !== null);
+    cell.classList.toggle('chosen', c === chosenCol);
+    cell.querySelector('.cs-val').textContent =
+      s ? Math.round(s.value * 100) + '%' : (full ? '' : '–');
+    cell.querySelector('.cs-fill').style.height =
+      s ? (s.value * 100).toFixed(1) + '%' : '0%';
+    cell.querySelector('.cs-visits').textContent = s ? fmtCompact(s.visits) : '';
+  }
+}
+
+function clearOverlay() {
+  lastAiCol = -1;
+  updateOverlay(null, -1, '');
+  els.csCaption.textContent = '';
+  els.colstats.classList.toggle('hidden', !els.overlayToggle.checked);
+  const cells = els.colstats.children;
+  for (let c = 0; c < COLS; c++) {
+    cells[c].classList.remove('dead', 'chosen');
+    cells[c].querySelector('.cs-val').textContent = '–';
+    cells[c].querySelector('.cs-fill').style.height = '0%';
+    cells[c].querySelector('.cs-visits').textContent = '';
+  }
+}
+
 /* ---- thinking readout ---- */
 function playerName(p) {
   return p === HUMAN ? 'You' : 'AI';
@@ -615,6 +757,7 @@ function updateThinkingPanel(search, elapsedMs, budget, thinker) {
   els.statBest.textContent = best >= 0 ? 'C' + (best + 1) : '—';
   els.meterFill.style.width = Math.min(100, budget.fraction * 100) + '%';
   renderPv(search.pv(8), thinker);
+  updateOverlay(stats, lastAiCol, playerName(thinker) + "'s view");
 }
 
 function renderPv(line, firstMover) {
@@ -662,12 +805,13 @@ function statusIdle() {
 function startAiTurn() {
   if (game.over || thinking) return;
   const thinker = game.player;
-  const exploration = AI_EXPLORATION;
-  const simBudget = AI_SIMS;
+  const exploration = parseFloat(els.cSlider.value);
+  const simBudget = sliderToSims(parseFloat(els.strengthSlider.value));
 
   const search = createSearch(cloneState(game), exploration);
   const token = { cancel: false, search };
   thinking = token;
+  lastAiCol = -1;
 
   const t0 = performance.now();
   const minFrames = 10;                    // pacing: several visible updates
@@ -701,14 +845,24 @@ function startAiTurn() {
 
   function finish() {
     const col = search.bestMove();
+    const stats = search.columnStats();
+    const chosen = stats[col];
     thinking = null;
+    lastAiCol = col;
     updateThinkingPanel(search, performance.now() - t0, { fraction: 1 }, thinker);
+    const zone = els.zones.children[col];
+    zone.classList.remove('ai-chose');
+    void zone.offsetWidth;                 // restart the highlight animation
+    zone.classList.add('ai-chose');
     applyMove(col, () => {
       if (game.over) { onGameOver(); return; }
       updateZones();
     });
     setStatus('<span class="dot p' + thinker + '"></span>' + playerName(thinker) +
       ' plays column ' + (col + 1) +
+      (chosen ? ' <span style="color:var(--ink-muted)">· ' +
+        Math.round(chosen.value * 100) + '% win estimate · ' +
+        fmtInt(chosen.visits) + ' visits</span>' : '') +
       (!game.over
         ? ' <span style="color:var(--ink-muted)">— your move</span>' : ''));
   }
@@ -742,7 +896,7 @@ function canHumanMove() {
 function onColumnClick(col) {
   if (!canHumanMove() || game.heights[col] >= ROWS) return;
   applyMove(col, () => { if (game.over) onGameOver(); });
-  // Start thinking while the disc is still falling.
+  // Think while the disc is still falling — the overlay animates live.
   if (!game.over) startAiTurn();
   else updateZones();
 }
@@ -757,7 +911,8 @@ function onGameOver() {
     setStatus('Draw — the board is full.');
   } else if (game.winner === HUMAN) {
     title = 'You win! 🎉';
-    sub = 'You out-searched ' + fmtInt(AI_SIMS) + ' simulations per move.';
+    sub = 'You out-searched ' + fmtInt(sliderToSims(parseFloat(els.strengthSlider.value))) +
+          ' simulations per move.';
     setStatus('You win!');
   } else {
     title = 'AI wins';
@@ -774,6 +929,7 @@ function newGameFlow() {
   cancelThinking();
   game = newGame();
   els.banner.classList.remove('show');
+  clearOverlay();
   resetThinkingPanel();
   renderAll();
   statusIdle();
@@ -783,6 +939,7 @@ function replayTo(moves) {
   game = newGame();
   for (const m of moves) playMove(game, m);
   els.banner.classList.remove('show');
+  clearOverlay();
   renderAll();
 }
 
@@ -801,6 +958,16 @@ function undo() {
 }
 
 /* ---- controls wiring ---- */
+els.strengthSlider.addEventListener('input', () => {
+  els.strengthVal.textContent = fmtInt(sliderToSims(parseFloat(els.strengthSlider.value))) + ' sims';
+});
+els.cSlider.addEventListener('input', () => {
+  els.cVal.textContent = parseFloat(els.cSlider.value).toFixed(2);
+});
+els.overlayToggle.addEventListener('change', () => {
+  els.colstats.classList.toggle('hidden', !els.overlayToggle.checked);
+  if (!els.overlayToggle.checked) els.csCaption.textContent = '';
+});
 
 els.btnNew.addEventListener('click', newGameFlow);
 els.btnUndo.addEventListener('click', undo);
@@ -810,6 +977,9 @@ $('bannerDismiss').addEventListener('click', () => els.banner.classList.remove('
 
 /* ---- boot ---- */
 buildBoard();
+els.cVal.textContent = parseFloat(els.cSlider.value).toFixed(2);
+els.strengthVal.textContent = fmtInt(sliderToSims(parseFloat(els.strengthSlider.value))) + ' sims';
+clearOverlay();
 resetThinkingPanel();
 renderAll();
 statusIdle();

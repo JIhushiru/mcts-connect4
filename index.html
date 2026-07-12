@@ -15,6 +15,10 @@
                          of the player who moved into each node, which is how
                          the two-player minimax nature is handled
 
+  The search runs in small chunks on requestAnimationFrame so the UI never
+  freezes, with a live readout of simulations, tree size and the principal
+  variation while the AI thinks.
+
   Single self-contained file: no libraries, no build step. Just open it.
 -->
 <!DOCTYPE html>
@@ -62,6 +66,8 @@
     gap: 22px; padding: 14px 14px 48px; max-width: 1060px; margin: 0 auto;
   }
   .board-area { flex: 1 1 430px; max-width: 620px; min-width: 300px; }
+  .panel { flex: 1 1 300px; max-width: 380px; min-width: 280px;
+           display: flex; flex-direction: column; gap: 14px; }
 
   /* ---- the board ---- */
   .board-wrap {
@@ -119,6 +125,37 @@
   .dot.p1 { background: var(--chip-red); }
   .dot.p2 { background: var(--chip-yellow); }
 
+  /* ---- panel cards ---- */
+  .card {
+    background: var(--surface); border: 1px solid var(--ring);
+    border-radius: 14px; padding: 14px 16px;
+  }
+  .card-title {
+    font-size: 12px; font-weight: 600; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--ink-muted); margin-bottom: 10px;
+  }
+  .meter {
+    height: 6px; border-radius: 3px; background: var(--accent-wash);
+    overflow: hidden; margin-bottom: 12px;
+  }
+  .meter-fill {
+    height: 100%; width: 0%; background: var(--accent); border-radius: 3px;
+    transition: width 0.12s linear;
+  }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  .tile-label { font-size: 11px; color: var(--ink-muted); }
+  .tile-value { font-size: 20px; font-weight: 600; margin-top: 1px; }
+  .pv { margin-top: 12px; }
+  .pv-chips { margin-top: 5px; min-height: 24px; display: flex; flex-wrap: wrap;
+              align-items: center; gap: 3px; font-size: 13px; color: var(--ink-2); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: var(--surface-2); border: 1px solid var(--ring);
+    border-radius: 999px; padding: 1px 8px 1px 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .chip .dot { margin: 0; width: 9px; height: 9px; }
+  .pv-sep { color: var(--ink-muted); }
 
   /* ---- controls ---- */
   .btn-row { display: flex; gap: 8px; margin-top: 12px; justify-content: center; }
@@ -191,6 +228,24 @@
       <button class="btn" id="btnUndo">Undo</button>
     </div>
   </section>
+
+  <aside class="panel">
+    <section class="card">
+      <div class="card-title">AI thinking</div>
+      <div class="meter"><div class="meter-fill" id="meterFill"></div></div>
+      <div class="tiles">
+        <div><div class="tile-label">Simulations</div><div class="tile-value" id="statSims">—</div></div>
+        <div><div class="tile-label">Tree nodes</div><div class="tile-value" id="statNodes">—</div></div>
+        <div><div class="tile-label">Sims per second</div><div class="tile-value" id="statSpeed">—</div></div>
+        <div><div class="tile-label">Best column</div><div class="tile-value" id="statBest">—</div></div>
+      </div>
+      <div class="pv">
+        <div class="tile-label">Principal variation (best line found)</div>
+        <div class="pv-chips" id="pvChips"><span style="color:var(--ink-muted)">—</span></div>
+      </div>
+    </section>
+
+  </aside>
 </main>
 
 <script>
@@ -427,7 +482,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const els = {
   discs: $('discs'), zones: $('zones'), banner: $('banner'),
   bannerTitle: $('bannerTitle'), bannerSub: $('bannerSub'),
-  statusLine: $('statusLine'),
+  statusLine: $('statusLine'), meterFill: $('meterFill'),
+  statSims: $('statSims'), statNodes: $('statNodes'),
+  statSpeed: $('statSpeed'), statBest: $('statBest'), pvChips: $('pvChips'),
   btnNew: $('btnNew'), btnUndo: $('btnUndo'),
 };
 
@@ -438,6 +495,13 @@ const HUMAN = 1;            // the human always plays red for now
 const AI_SIMS = 2000;       // simulations per AI move
 const AI_EXPLORATION = 1.41;    // UCB1 exploration constant
 
+/* ---- formatting ---- */
+function fmtInt(n) { return n.toLocaleString('en-US'); }
+function fmtCompact(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + 'M';
+  if (n >= 1e4) return (n / 1e3).toFixed(n < 1e5 ? 1 : 0) + 'K';
+  return fmtInt(Math.round(n));
+}
 
 /* ---- board construction ---- */
 function buildBoard() {
@@ -533,6 +597,57 @@ function updateZones() {
   });
 }
 
+/* ---- thinking readout ---- */
+function playerName(p) {
+  return p === HUMAN ? 'You' : 'AI';
+}
+
+function updateThinkingPanel(search, elapsedMs, budget, thinker) {
+  els.statSims.textContent = fmtInt(search.sims);
+  els.statNodes.textContent = fmtInt(search.nodes);
+  els.statSpeed.textContent =
+    elapsedMs > 30 ? fmtCompact(search.sims / (elapsedMs / 1000)) : '—';
+  const stats = search.columnStats();
+  let best = -1, bestVisits = -1;
+  for (let c = 0; c < COLS; c++) {
+    if (stats[c] && stats[c].visits > bestVisits) { bestVisits = stats[c].visits; best = c; }
+  }
+  els.statBest.textContent = best >= 0 ? 'C' + (best + 1) : '—';
+  els.meterFill.style.width = Math.min(100, budget.fraction * 100) + '%';
+  renderPv(search.pv(8), thinker);
+}
+
+function renderPv(line, firstMover) {
+  els.pvChips.innerHTML = '';
+  if (line.length === 0) {
+    els.pvChips.innerHTML = '<span style="color:var(--ink-muted)">—</span>';
+    return;
+  }
+  let p = firstMover;
+  line.forEach((col, i) => {
+    if (i > 0) {
+      const sep = document.createElement('span');
+      sep.className = 'pv-sep'; sep.textContent = '›';
+      els.pvChips.appendChild(sep);
+    }
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.innerHTML = '<span class="dot p' + p + '"></span>' + (col + 1);
+    chip.title = playerName(p) + ' plays column ' + (col + 1);
+    els.pvChips.appendChild(chip);
+    p = 3 - p;
+  });
+}
+
+function resetThinkingPanel() {
+  els.statSims.textContent = '—';
+  els.statNodes.textContent = '—';
+  els.statSpeed.textContent = '—';
+  els.statBest.textContent = '—';
+  els.meterFill.style.width = '0%';
+  els.pvChips.innerHTML = '<span style="color:var(--ink-muted)">—</span>';
+}
+
 /* ---- status line ---- */
 function setStatus(html) { els.statusLine.innerHTML = html; }
 
@@ -543,28 +658,62 @@ function statusIdle() {
   }
 }
 
-/* ---- AI turn ---- */
+/* ---- AI turn (chunked search driver) ---- */
 function startAiTurn() {
   if (game.over || thinking) return;
-  const search = createSearch(cloneState(game), AI_EXPLORATION);
+  const thinker = game.player;
+  const exploration = AI_EXPLORATION;
+  const simBudget = AI_SIMS;
+
+  const search = createSearch(cloneState(game), exploration);
   const token = { cancel: false, search };
   thinking = token;
-  setStatus('<span class="dot p2"></span>AI is thinking… <span style="color:var(--ink-muted)">(' +
-    AI_SIMS + ' simulations)</span>');
+
+  const t0 = performance.now();
+  const minFrames = 10;                    // pacing: several visible updates
+  setStatus('<span class="dot p' + thinker + '"></span>' + playerName(thinker) +
+    ' is thinking… <span style="color:var(--ink-muted)">(' +
+    fmtInt(simBudget) + ' simulations)</span>');
   updateZones();
-  (function run() {
+
+  function budgetDone() {
+    return search.sims >= simBudget;
+  }
+  function budgetFraction() {
+    return search.sims / simBudget;
+  }
+
+  function frame() {
     if (token.cancel) return;
-    search.step(Math.min(200, AI_SIMS - search.sims));
-    if (search.sims < AI_SIMS) { setTimeout(run, 0); return; }
-    thinking = null;
+    const frameEnd = performance.now() + 12;    // ~12ms of work per frame
+    const frameCap = Math.max(1, Math.ceil(simBudget / minFrames));
+    let ranThisFrame = 0;
+    while (!budgetDone() && ranThisFrame < frameCap && performance.now() < frameEnd) {
+      const n = Math.min(50, simBudget - search.sims, frameCap - ranThisFrame);
+      search.step(n);
+      ranThisFrame += n;
+    }
+    updateThinkingPanel(search, performance.now() - t0,
+                        { fraction: budgetFraction() }, thinker);
+    if (!budgetDone()) { requestAnimationFrame(frame); return; }
+    finish();
+  }
+
+  function finish() {
     const col = search.bestMove();
+    thinking = null;
+    updateThinkingPanel(search, performance.now() - t0, { fraction: 1 }, thinker);
     applyMove(col, () => {
       if (game.over) { onGameOver(); return; }
       updateZones();
     });
-    setStatus('<span class="dot p2"></span>AI plays column ' + (col + 1) +
-      (!game.over ? ' <span style="color:var(--ink-muted)">— your move</span>' : ''));
-  })();
+    setStatus('<span class="dot p' + thinker + '"></span>' + playerName(thinker) +
+      ' plays column ' + (col + 1) +
+      (!game.over
+        ? ' <span style="color:var(--ink-muted)">— your move</span>' : ''));
+  }
+
+  requestAnimationFrame(frame);
 }
 
 function cancelThinking() {
@@ -608,7 +757,7 @@ function onGameOver() {
     setStatus('Draw — the board is full.');
   } else if (game.winner === HUMAN) {
     title = 'You win! 🎉';
-    sub = 'You out-searched ' + AI_SIMS + ' simulations per move.';
+    sub = 'You out-searched ' + fmtInt(AI_SIMS) + ' simulations per move.';
     setStatus('You win!');
   } else {
     title = 'AI wins';
@@ -625,6 +774,7 @@ function newGameFlow() {
   cancelThinking();
   game = newGame();
   els.banner.classList.remove('show');
+  resetThinkingPanel();
   renderAll();
   statusIdle();
 }
@@ -660,6 +810,7 @@ $('bannerDismiss').addEventListener('click', () => els.banner.classList.remove('
 
 /* ---- boot ---- */
 buildBoard();
+resetThinkingPanel();
 renderAll();
 statusIdle();
 </script>

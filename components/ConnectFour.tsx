@@ -55,6 +55,9 @@ function sliderToSims(t: number) {
 }
 const dropSecs = (row: number) => 0.16 + 0.075 * (ROWS - row);
 const fmtSecs = (s: number) => s.toFixed(2).replace(/\.?0+$/, '');
+// Filled-track position for the custom range styling (WebKit needs a var).
+const sliderFill = (v: number, min: number, max: number) =>
+  ({ '--sl': (((v - min) / (max - min)) * 100).toFixed(1) + '%' } as CSSProperties);
 
 function Dot({ p }: { p: number }) {
   return <span className={'dot p' + p} aria-hidden="true" />;
@@ -483,14 +486,14 @@ export default function ConnectFour() {
     {lastAi.stat && <span className="muted">
       {' '}· {Math.round(lastAi.stat.value * 100)}% win estimate
       {' '}· {fmtInt(lastAi.stat.visits)} visits</span>}
-    {yourMove && <span className="muted"> — your move</span>}
+    {yourMove && <><span className="muted"> · </span><span className="state">your move</span></>}
   </>;
 
   const statusNode: ReactNode = (() => {
     if (game.over) {
       // While the final disc is still falling, keep the pre-terminal text.
       if (!overSettled) return aiPlayedNode(false);
-      if (game.winner === 0) return 'Draw — the board is full.';
+      if (game.winner === 0) return 'Draw. The board is full.';
       if (mode === 'ava') {
         return <><Dot p={game.winner} />{playerName(game.winner)} wins.</>;
       }
@@ -504,20 +507,20 @@ export default function ConnectFour() {
     }
     if (mode === 'ava') {
       if (avaPaused) {
-        return <>Paused — <Dot p={game.player} />{playerName(game.player)} to move</>;
+        return <>Paused · <Dot p={game.player} />{playerName(game.player)} to move</>;
       }
       // Between moves (disc falling / hand-off delay), show what was played.
       return lastAi ? aiPlayedNode(false)
         : <><Dot p={game.player} />{playerName(game.player)} is thinking…</>;
     }
     if (lastAi && game.player === humanPlayer) return aiPlayedNode(true);
-    return <><Dot p={humanPlayer} />Your turn — click a column</>;
+    return <><Dot p={humanPlayer} />Your turn · click a column</>;
   })();
 
   const banner = (() => {
     if (!game.over) return null;
     if (game.winner === 0) {
-      return { title: 'Draw', sub: 'Every column is full — nobody connected four.' };
+      return { title: 'Draw', sub: 'Every column is full. Nobody connected four.' };
     }
     if (mode === 'ava') {
       return {
@@ -553,7 +556,7 @@ export default function ConnectFour() {
     : null;
 
   const captionText = overlayOn && colStats
-    ? 'Win estimate per column — ' + playerName(thinkerP) +
+    ? 'Win estimate per column · ' + playerName(thinkerP) +
       (mode === 'ava' ? '' : "'s view")
     : '';
 
@@ -569,7 +572,7 @@ export default function ConnectFour() {
           </span>
         );
       })
-    : <span className="muted">—</span>;
+    : <span className="muted">–</span>;
 
   /* ---- render ---- */
   return (
@@ -683,7 +686,7 @@ export default function ConnectFour() {
         <aside className="panel">
           <section className="card">
             <div className="card-title">AI thinking</div>
-            <div className="meter">
+            <div className={'meter' + (panel && !thinkingOn && panel.fraction >= 1 ? ' done' : '')}>
               <div className="meter-fill" id="meterFill"
                    style={{ width: (panel ? Math.min(100, panel.fraction * 100) : 0) + '%' }} />
             </div>
@@ -691,22 +694,22 @@ export default function ConnectFour() {
               <div>
                 <div className="tile-label">Simulations</div>
                 <div className="tile-value" id="statSims">
-                  {panel ? fmtInt(panel.sims) : '—'}</div>
+                  {panel ? fmtInt(panel.sims) : '–'}</div>
               </div>
               <div>
                 <div className="tile-label">Tree nodes</div>
                 <div className="tile-value" id="statNodes">
-                  {panel ? fmtInt(panel.nodes) : '—'}</div>
+                  {panel ? fmtInt(panel.nodes) : '–'}</div>
               </div>
               <div>
                 <div className="tile-label">Sims per second</div>
                 <div className="tile-value" id="statSpeed">
-                  {panel && panel.simsPerSec > 0 ? fmtCompact(panel.simsPerSec) : '—'}</div>
+                  {panel && panel.simsPerSec > 0 ? fmtCompact(panel.simsPerSec) : '–'}</div>
               </div>
               <div>
                 <div className="tile-label">Best column</div>
                 <div className="tile-value" id="statBest">
-                  {panel && panel.best >= 0 ? 'C' + (panel.best + 1) : '—'}</div>
+                  {panel && panel.best >= 0 ? 'C' + (panel.best + 1) : '–'}</div>
               </div>
             </div>
             <div className="pv">
@@ -752,13 +755,14 @@ export default function ConnectFour() {
                   <span className="val" id="strengthVal">
                     {fmtInt(sliderToSims(strengthT))} sims</span></div>
                 <input type="range" min={0} max={100} step={0.5} value={strengthT}
+                       style={sliderFill(strengthT, 0, 100)}
                        aria-label="AI strength, simulations per move"
                        aria-valuetext={fmtInt(sliderToSims(strengthT)) + ' sims'}
                        onChange={e => setStrengthT(parseFloat(e.target.value))} />
                 <div className="ticks">
-                  <span style={{ left: '13.1%' }}>Casual 200</span>
-                  <span style={{ left: '73.8%' }}>Strong 5,000</span>
-                  <span style={{ left: '100%', transform: 'translateX(-95%)' }}>Brutal 20,000</span>
+                  <span>Casual 200</span>
+                  <span>Strong 5,000</span>
+                  <span>Brutal 20,000</span>
                 </div>
               </div>
             )}
@@ -768,6 +772,7 @@ export default function ConnectFour() {
                 <div className="ctl-label"><span><Dot p={1} />Red AI strength</span>
                   <span className="val" id="avaRedVal">{fmtInt(sliderToSims(avaRedT))} sims</span></div>
                 <input type="range" min={0} max={100} step={0.5} value={avaRedT}
+                       style={sliderFill(avaRedT, 0, 100)}
                        aria-label="Red AI strength, simulations per move"
                        aria-valuetext={fmtInt(sliderToSims(avaRedT)) + ' sims'}
                        onChange={e => setAvaRedT(parseFloat(e.target.value))} />
@@ -778,6 +783,7 @@ export default function ConnectFour() {
                 <div className="ctl-label"><span><Dot p={2} />Yellow AI strength</span>
                   <span className="val" id="avaYellowVal">{fmtInt(sliderToSims(avaYellowT))} sims</span></div>
                 <input type="range" min={0} max={100} step={0.5} value={avaYellowT}
+                       style={sliderFill(avaYellowT, 0, 100)}
                        aria-label="Yellow AI strength, simulations per move"
                        aria-valuetext={fmtInt(sliderToSims(avaYellowT)) + ' sims'}
                        onChange={e => setAvaYellowT(parseFloat(e.target.value))} />
@@ -788,6 +794,7 @@ export default function ConnectFour() {
               <div className="ctl-label"><span>Exploration constant c (UCB1)</span>
                 <span className="val" id="cVal">{exploration.toFixed(2)}</span></div>
               <input type="range" min={0} max={3} step={0.01} value={exploration}
+                     style={sliderFill(exploration, 0, 3)}
                      aria-label="UCB1 exploration constant"
                      onChange={e => setExploration(parseFloat(e.target.value))} />
             </div>
@@ -801,6 +808,7 @@ export default function ConnectFour() {
               </label>
               {timeMode && (
                 <input type="range" min={0.25} max={10} step={0.25} value={timeSec}
+                       style={sliderFill(timeSec, 0.25, 10)}
                        aria-label="Time budget per move, seconds"
                        onChange={e => setTimeSec(parseFloat(e.target.value))} />
               )}
@@ -823,10 +831,15 @@ export default function ConnectFour() {
                   {avaPaused ? 'Resume' : 'Pause'}</button>
               )}
             </div>
-            <div className="hint">Keyboard: 1–7 drop a disc · U undo · N new game</div>
+            <div className="hint">Keyboard: 1-7 drop a disc · U undo · N new game</div>
           </section>
         </aside>
       </main>
+
+      <footer>
+        UCB1 selection · random rollouts · explicit game tree ·{' '}
+        <a href="/standalone.html">single-file version</a>
+      </footer>
     </>
   );
 }

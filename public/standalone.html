@@ -320,14 +320,14 @@
       <div class="card-title">AI thinking</div>
       <div class="meter"><div class="meter-fill" id="meterFill"></div></div>
       <div class="tiles">
-        <div><div class="tile-label">Simulations</div><div class="tile-value" id="statSims">—</div></div>
-        <div><div class="tile-label">Tree nodes</div><div class="tile-value" id="statNodes">—</div></div>
-        <div><div class="tile-label">Sims per second</div><div class="tile-value" id="statSpeed">—</div></div>
-        <div><div class="tile-label">Best column</div><div class="tile-value" id="statBest">—</div></div>
+        <div><div class="tile-label">Simulations</div><div class="tile-value" id="statSims">–</div></div>
+        <div><div class="tile-label">Tree nodes</div><div class="tile-value" id="statNodes">–</div></div>
+        <div><div class="tile-label">Sims per second</div><div class="tile-value" id="statSpeed">–</div></div>
+        <div><div class="tile-label">Best column</div><div class="tile-value" id="statBest">–</div></div>
       </div>
       <div class="pv">
         <div class="tile-label">Principal variation (best line found)</div>
-        <div class="pv-chips" id="pvChips"><span style="color:var(--ink-muted)">—</span></div>
+        <div class="pv-chips" id="pvChips"><span style="color:var(--ink-muted)">–</span></div>
       </div>
       <div class="hint">Bars above the board show the thinking player's estimated
         win probability per column, with visit counts underneath.</div>
@@ -402,7 +402,7 @@
         <button class="btn" id="btnUndo">Undo</button>
         <button class="btn" id="btnPause" hidden>Pause</button>
       </div>
-      <div class="hint">Keyboard: 1–7 drop a disc · U undo · N new game</div>
+      <div class="hint">Keyboard: 1-7 drop a disc · U undo · N new game</div>
     </section>
   </aside>
 </main>
@@ -788,7 +788,7 @@ function updateOverlay(stats, chosenCol, thinkerName) {
   const on = els.overlayToggle.checked;
   els.colstats.classList.toggle('hidden', !on);
   els.csCaption.textContent =
-    on && stats ? ('Win estimate per column — ' + thinkerName) : '';
+    on && stats ? ('Win estimate per column · ' + thinkerName) : '';
   if (!on) return;
   const cells = els.colstats.children;
   for (let c = 0; c < COLS; c++) {
@@ -829,13 +829,13 @@ function updateThinkingPanel(search, elapsedMs, budget, thinker) {
   els.statSims.textContent = fmtInt(search.sims);
   els.statNodes.textContent = fmtInt(search.nodes);
   els.statSpeed.textContent =
-    elapsedMs > 30 ? fmtCompact(search.sims / (elapsedMs / 1000)) : '—';
+    elapsedMs > 30 ? fmtCompact(search.sims / (elapsedMs / 1000)) : '–';
   const stats = search.columnStats();
   let best = -1, bestVisits = -1;
   for (let c = 0; c < COLS; c++) {
     if (stats[c] && stats[c].visits > bestVisits) { bestVisits = stats[c].visits; best = c; }
   }
-  els.statBest.textContent = best >= 0 ? 'C' + (best + 1) : '—';
+  els.statBest.textContent = best >= 0 ? 'C' + (best + 1) : '–';
   els.meterFill.style.width = Math.min(100, budget.fraction * 100) + '%';
   renderPv(search.pv(8), thinker);
   updateOverlay(stats, lastAiCol, playerName(thinker) +
@@ -845,7 +845,7 @@ function updateThinkingPanel(search, elapsedMs, budget, thinker) {
 function renderPv(line, firstMover) {
   els.pvChips.innerHTML = '';
   if (line.length === 0) {
-    els.pvChips.innerHTML = '<span style="color:var(--ink-muted)">—</span>';
+    els.pvChips.innerHTML = '<span style="color:var(--ink-muted)">–</span>';
     return;
   }
   let p = firstMover;
@@ -865,12 +865,12 @@ function renderPv(line, firstMover) {
 }
 
 function resetThinkingPanel() {
-  els.statSims.textContent = '—';
-  els.statNodes.textContent = '—';
-  els.statSpeed.textContent = '—';
-  els.statBest.textContent = '—';
+  els.statSims.textContent = '–';
+  els.statNodes.textContent = '–';
+  els.statSpeed.textContent = '–';
+  els.statBest.textContent = '–';
   els.meterFill.style.width = '0%';
-  els.pvChips.innerHTML = '<span style="color:var(--ink-muted)">—</span>';
+  els.pvChips.innerHTML = '<span style="color:var(--ink-muted)">–</span>';
 }
 
 /* ---- status line ---- */
@@ -880,14 +880,14 @@ function statusIdle() {
   if (game.over) return;
   if (mode === 'ava') {
     setStatus(avaPaused
-      ? 'Paused — <span class="dot p' + game.player + '"></span>' +
+      ? 'Paused · <span class="dot p' + game.player + '"></span>' +
         playerName(game.player) + ' to move'
       : '<span class="dot p' + game.player + '"></span>' +
         playerName(game.player) + ' is thinking…');
     return;
   }
   if (game.player === humanPlayer()) {
-    setStatus('<span class="dot p' + humanPlayer() + '"></span>Your turn — click a column');
+    setStatus('<span class="dot p' + humanPlayer() + '"></span>Your turn · click a column');
   }
 }
 
@@ -997,7 +997,7 @@ function startAiTurn() {
         Math.round(chosen.value * 100) + '% win estimate · ' +
         fmtInt(chosen.visits) + ' visits</span>' : '') +
       (mode === 'hva' && !game.over
-        ? ' <span style="color:var(--ink-muted)">— your move</span>' : ''));
+        ? ' <span style="color:var(--ink-muted)">· your move</span>' : ''));
   }
 
   schedule();
@@ -1043,8 +1043,8 @@ function onGameOver() {
   let title, sub, celebrate = false;
   if (game.winner === 0) {
     title = 'Draw';
-    sub = 'Every column is full — nobody connected four.';
-    setStatus('Draw — the board is full.');
+    sub = 'Every column is full. Nobody connected four.';
+    setStatus('Draw. The board is full.');
   } else if (mode === 'ava') {
     title = playerName(game.winner) + ' wins';
     sub = 'Four in a row for ' + (game.winner === 1 ? 'red' : 'yellow') + '.';

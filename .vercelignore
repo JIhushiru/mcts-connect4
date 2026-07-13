@@ -1,2 +1,4 @@
 CLAUDE.md
 .gitignore
+node_modules
+.next
